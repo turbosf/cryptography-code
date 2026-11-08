@@ -3,7 +3,7 @@ from Crypto.Cipher import DES
 KEY = b'LegacyBk'
 cipher = DES.new(KEY, DES.MODE_ECB)
 
-# Exactly 16 bytes: Two identical 8-byte plaintext blocks
+# 16 bytes Two identical 8-byte plaintext blocks
 plaintext = b'TRANSFERTRANSFER'
 block1 = plaintext[0:8]
 block2 = plaintext[8:16]
@@ -20,7 +20,6 @@ ct_block2 = cipher.encrypt(block2)
 print(f"Block 2 Plaintext : {block2} (Hex: {block2.hex()})")
 print(f"Block 2 Ciphertext: {ct_block2.hex()}\n")
 
-# Demonstrate the vulnerability
 print("Final Encrypted Payload:")
 print(f"{ct_block1.hex()} {ct_block2.hex()}")
 

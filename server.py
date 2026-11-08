@@ -2,7 +2,7 @@ import socket
 from Crypto.Cipher import DES
 from Crypto.Util.Padding import unpad
 
-# Static hardcoded 64-bit (8-byte) key
+# Static hardcoded 64 bit 8byte key
 KEY = b'LegacyBk'
 HOST = '127.0.0.1'
 PORT = 65432
@@ -30,7 +30,7 @@ def start_server():
                 print(f"[1] Shared 64-bit Key   : {KEY.decode()} (Hex: {KEY.hex()})")
                 print(f"[2] Received Ciphertext : {ciphertext.hex()} ({len(ciphertext)} bytes)")
                 
-                # Show block-by-block ECB decryption (8 bytes per block)
+                #block by block ECB decryption (8 bytes per block)
                 print("[3] ECB Block-by-Block Decryption:")
                 for i in range(0, len(ciphertext), 8):
                     ct_block = ciphertext[i:i+8]

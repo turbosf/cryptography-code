@@ -33,15 +33,15 @@ def send_transaction():
         print(f"[+] Connected to Mainframe Server at {HOST}:{PORT}\n")
         
         while True:
-            # 1. Validate inputs while keeping connection alive
+            # 1- Validate inputs
             account_num = get_valid_account()
             amount = get_valid_amount()
             
-            # 2. Construct transaction string
+            # 2- transaction string
             transaction_msg = f"ACC:{account_num}|AMT:${amount:.2f}"
             raw_bytes = transaction_msg.encode('utf-8')
             
-            # 3. Show Step-by-Step Encryption Process
+            # 3- Encryption Process
             print("\n--- ENCRYPTION PROCESS (DES-ECB) ---")
             print(f"[1] 64-bit Key        : {KEY.decode()} (Hex: {KEY.hex()})")
             print(f"[2] Raw Plaintext     : '{transaction_msg}' ({len(raw_bytes)} bytes)")
@@ -52,7 +52,7 @@ def send_transaction():
             pad_bytes_added = len(padded_data) - len(raw_bytes)
             print(f"[4] PKCS#7 Padded     : {padded_data} ({len(padded_data)} bytes, added {pad_bytes_added} pad bytes of value 0x{pad_bytes_added:02x})")
             
-            # Encrypt each 64-bit (8-byte) block independently in ECB mode
+            # Encrypt each 8 byte block independently in ECB mode
             print("[5] 64-Bit Block-by-Block ECB Encryption:")
             ciphertext = b""
             for i in range(0, len(padded_data), 8):
