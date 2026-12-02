@@ -1,18 +1,39 @@
-import socket
-from Crypto.Cipher import DES
-from Crypto.Util.Padding import pad
+import socket, json, struct, os, warnings
+from cryptography import x509
+from cryptography.utils import CryptographyDeprecationWarning
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import padding
+from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
-# Static hardcoded 64-bit (8-byte) key
-KEY = b'LegacyBk'
-HOST = '127.0.0.1'
-PORT = 65432
+warnings.filterwarnings("ignore", category=CryptographyDeprecationWarning)
+
+HOST, PORT = '127.0.0.1', 65432
+AAD = b"LEGACY_BANK_TX"
+
+def send_json(sock, data):
+    raw = json.dumps(data).encode('utf-8')
+    sock.sendall(struct.pack('!I', len(raw)) + raw)
+
+def recv_json(sock):
+    header = sock.recv(4)
+    if not header:
+        return None
+    length = struct.unpack('!I', header)[0]
+    buf = b""
+    while len(buf) < length:
+        chunk = sock.recv(length - len(buf))
+        if not chunk:
+            return None
+        buf += chunk
+    return json.loads(buf.decode('utf-8'))
 
 def get_valid_account():
     while True:
         acc = input("Enter 8-digit Bank Account Number: ").strip()
         if acc.isdigit() and len(acc) == 8:
             return acc
-        print("[!] Invalid Account Number: Must be exactly 8 numeric digits. Please try again.\n")
+        print("[!] Invalid Account Number: Must be exactly 8 numeric digits.\n")
 
 def get_valid_amount():
     while True:
@@ -21,57 +42,78 @@ def get_valid_amount():
             amount = float(amt_str)
             if 10 <= amount <= 25000:
                 return amount
-            print("[!] Invalid Amount: Must be between $10 and $25,000. Please try again.\n")
+            print("[!] Invalid Amount: Must be between $10 and $25,000.\n")
         except ValueError:
-            print("[!] Invalid Input: Please enter a valid number. Please try again.\n")
+            print("[!] Invalid Input: Enter a valid number.\n")
 
 def send_transaction():
-    cipher = DES.new(KEY, DES.MODE_ECB)
-    
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as client_socket:
-        client_socket.connect((HOST, PORT))
-        print(f"[+] Connected to Mainframe Server at {HOST}:{PORT}\n")
-        
+    # Load Pre-trusted CA Cert, Client Signing Key, and DH Parameters
+    ca_cert = x509.load_pem_x509_certificate(open("ca_cert.pem", "rb").read())
+    client_key = serialization.load_pem_private_key(open("client_key.pem", "rb").read(), None)
+    dh_params = serialization.load_pem_parameters(open("dh_params.pem", "rb").read())
+
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        s.connect((HOST, PORT))
+        print(f"[+] Connected to Mainframe at {HOST}:{PORT}")
+
+        # --- 1. VERIFY SERVER & COMPLETE SIGNED DHE HANDSHAKE ---
+        server_hello = recv_json(s)
+        server_cert = x509.load_pem_x509_certificate(bytes.fromhex(server_hello["server_cert"]))
+        server_dh_bytes = bytes.fromhex(server_hello["dh_pub"])
+        server_dh_sig = bytes.fromhex(server_hello["signature"])
+
+        # Step A: Verify Server Certificate using Pre-trusted CA Root Cert
+        ca_cert.public_key().verify(
+            server_cert.signature,
+            server_cert.tbs_certificate_bytes,
+            padding.PKCS1v15(),
+            server_cert.signature_hash_algorithm
+        )
+        print("[+] Server Certificate verified by CA Root.")
+
+        # Step B: Verify Server's RSA Signature on its Ephemeral DH Key
+        server_cert.public_key().verify(
+            server_dh_sig,
+            server_dh_bytes,
+            padding.PSS(mgf=padding.MGF1(hashes.SHA256()), salt_length=padding.PSS.MAX_LENGTH),
+            hashes.SHA256()
+        )
+        print("[+] Server DH Public Key signature verified (MITM prevented).")
+
+        # Step C: Generate Ephemeral DH Key & Derive AES-256 Session Key
+        dh_priv = dh_params.generate_private_key()
+        dh_pub_bytes = dh_priv.public_key().public_bytes(
+            serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo)
+        send_json(s, {"dh_pub": dh_pub_bytes.hex()})
+
+        server_dh_pub = serialization.load_pem_public_key(server_dh_bytes)
+        shared_secret = dh_priv.exchange(server_dh_pub)
+        session_key = HKDF(hashes.SHA256(), 32, None, b"legacy-bank-session").derive(shared_secret)
+        aesgcm = AESGCM(session_key)
+        print(f"[+] AES-256 Session Key derived: {session_key.hex()[:16]}...\n")
+
+        # --- 2. SIGN & ENCRYPT TRANSACTIONS ---
         while True:
-            # 1- Validate inputs
             account_num = get_valid_account()
             amount = get_valid_amount()
-            
-            # 2- transaction string
-            transaction_msg = f"ACC:{account_num}|AMT:${amount:.2f}"
-            raw_bytes = transaction_msg.encode('utf-8')
-            
-            # 3- Encryption Process
-            print("\n--- ENCRYPTION PROCESS (DES-ECB) ---")
-            print(f"[1] 64-bit Key        : {KEY.decode()} (Hex: {KEY.hex()})")
-            print(f"[2] Raw Plaintext     : '{transaction_msg}' ({len(raw_bytes)} bytes)")
-            print(f"[3] Plaintext (Hex)   : {raw_bytes.hex()}")
-            
-            # Apply PKCS#7 Padding to reach a multiple of 8 bytes (64 bits)
-            padded_data = pad(raw_bytes, DES.block_size)
-            pad_bytes_added = len(padded_data) - len(raw_bytes)
-            print(f"[4] PKCS#7 Padded     : {padded_data} ({len(padded_data)} bytes, added {pad_bytes_added} pad bytes of value 0x{pad_bytes_added:02x})")
-            
-            # Encrypt each 8 byte block independently in ECB mode
-            print("[5] 64-Bit Block-by-Block ECB Encryption:")
-            ciphertext = b""
-            for i in range(0, len(padded_data), 8):
-                pt_block = padded_data[i:i+8]
-                ct_block = cipher.encrypt(pt_block)
-                ciphertext += ct_block
-                print(f"    Block {i//8 + 1}: {pt_block} (Hex: {pt_block.hex()}) -> DES Encrypt -> {ct_block.hex()}")
-                
-            print(f"[6] Final Ciphertext  : {ciphertext.hex()}")
-            print("------------------------------------\n")
-            
-            # 4. Send encrypted transaction
-            client_socket.sendall(ciphertext)
-            print("[+] Encrypted transaction sent to Mainframe.\n")
-            
-            # Ask if user wants to send another transaction or exit
-            cont = input("Send another transaction? (y/n): ").strip().lower()
-            if cont != 'y':
-                print("[*] Closing connection.")
+            tx_msg = f"ACC:{account_num}|AMT:${amount:.2f}"
+
+            # Sign transaction payload with Client RSA Private Key
+            tx_sig = client_key.sign(
+                tx_msg.encode('utf-8'),
+                padding.PSS(mgf=padding.MGF1(hashes.SHA256()), salt_length=padding.PSS.MAX_LENGTH),
+                hashes.SHA256()
+            )
+            payload = json.dumps({"transaction": tx_msg, "signature": tx_sig.hex()}).encode('utf-8')
+
+            # Encrypt with AES-256-GCM (fresh 96-bit nonce per message)
+            nonce = os.urandom(12)
+            ciphertext = aesgcm.encrypt(nonce, payload, AAD)
+
+            send_json(s, {"nonce": nonce.hex(), "ciphertext": ciphertext.hex()})
+            print(f"[+] Signed & encrypted transaction sent (Nonce: {nonce.hex()}).\n")
+
+            if input("Send another transaction? (y/n): ").strip().lower() != 'y':
                 break
 
 if __name__ == '__main__':
